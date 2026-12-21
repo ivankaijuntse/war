@@ -11,21 +11,50 @@ const CONFIG = {
     bow: { label: "Bow soldier", cost: 50, hp: 42, damage: 7, range: 130, speed: 28, cooldown: 1.2 },
   },
   enemy: { hp: 55, damage: 7, range: 22, speed: 26, cooldown: 0.9, firstSpawnAt: 4 },
+  // People upgrades (#199): two global tracks, capped so they cannot snowball
+  // forever. Miner level adds +25% income per level; soldier level adds +15%
+  // HP and damage per level to every player soldier type (generic stat path,
+  // so future weapon types from #197 inherit it). Enemies do not upgrade;
+  // their strength is #198's scaling, untouched here.
+  upgrades: {
+    miner: { label: "Miner upgrade", maxLevel: 5, baseCost: 80, costGrowth: 2, incomeBonusPerLevel: 0.25 },
+    soldier: { label: "Soldier upgrade", maxLevel: 5, baseCost: 75, costGrowth: 2, statBonusPerLevel: 0.15 },
+  },
 };
 function minerCost(miners) { return Math.ceil(CONFIG.minerBaseCost * Math.pow(CONFIG.minerCostGrowth, miners)); }
 function soldierCost(type) { return CONFIG.soldiers[type] ? CONFIG.soldiers[type].cost : Infinity; }
+function upgradeLevel(state, track) {
+  const lvl = state && state.upgrades ? state.upgrades[track] : 0;
+  return Number.isInteger(lvl) ? Math.min(CONFIG.upgrades[track].maxLevel, Math.max(0, lvl)) : 0;
+}
+function upgradeCost(track, level) {
+  const cfg = CONFIG.upgrades[track];
+  if (!cfg || level >= cfg.maxLevel) return Infinity;
+  return Math.ceil(cfg.baseCost * Math.pow(cfg.costGrowth, level));
+}
+function minerIncomePerSecond(state) {
+  const mult = 1 + CONFIG.upgrades.miner.incomeBonusPerLevel * upgradeLevel(state, "miner");
+  return state.miners * CONFIG.minerIncomePerSecond * mult;
+}
+function soldierStatMultiplier(level) {
+  return 1 + CONFIG.upgrades.soldier.statBonusPerLevel * Math.min(CONFIG.upgrades.soldier.maxLevel, Math.max(0, level || 0));
+}
 function enemyScale(elapsed) { return 1 + elapsed / 180; } // +100% strength every 3 min
 function enemySpawnInterval(elapsed) { return Math.max(2.5, 6 - elapsed / 60); }
 let nextId = 1;
-function makeUnit(side, type, x, lane, scale) {
+function makeUnit(side, type, x, lane, scale, level) {
   const base = side === "player" ? CONFIG.soldiers[type] : CONFIG.enemy;
-  const hp = Math.round(base.hp * (scale || 1));
-  return { id: nextId++, side, type, x, lane, hp, maxHp: hp,
-    damage: Math.round(base.damage * (scale || 1)), range: base.range,
+  const lvl = side === "player" ? (level || 0) : 0;
+  const mult = (scale || 1) * soldierStatMultiplier(lvl);
+  const hp = Math.round(base.hp * mult);
+  return { id: nextId++, side, type, x, lane, hp, maxHp: hp, level: lvl,
+    baseHp: base.hp, baseDamage: base.damage,
+    damage: Math.round(base.damage * mult), range: base.range,
     speed: base.speed, cooldown: base.cooldown, attackTimer: 0 };
 }
 function createGame() {
-  return { gold: CONFIG.startGold, miners: 1, elapsed: 0, status: "playing",
+  return { gold: CONFIG.startGold, miners: 1, upgrades: { miner: 0, soldier: 0 },
+    elapsed: 0, status: "playing",
     playerCastleHp: CONFIG.castleHp, enemyCastleHp: CONFIG.castleHp,
     units: [], enemySpawnTimer: CONFIG.enemy.firstSpawnAt, laneCursor: 0,
     kills: 0, message: "Buy miners for gold, then send soldiers at the enemy castle!" };
@@ -40,7 +69,35 @@ function buySoldier(state, type) {
   if (state.status !== "playing" || !isFinite(cost) || state.gold < cost) return false;
   state.gold -= cost;
   state.laneCursor = (state.laneCursor + 1) % 5;
-  state.units.push(makeUnit("player", type, WORLD.playerCastleX + 45, state.laneCursor, 1));
+  state.units.push(makeUnit("player", type, WORLD.playerCastleX + 45, state.laneCursor, 1,
+    upgradeLevel(state, "soldier")));
+  return true;
+}
+function buyUpgrade(state, track) {
+  const cfg = CONFIG.upgrades[track];
+  if (!cfg || state.status !== "playing") return false;
+  if (!state.upgrades) state.upgrades = { miner: 0, soldier: 0 };
+  const level = upgradeLevel(state, track);
+  const cost = upgradeCost(track, level);
+  if (!isFinite(cost) || state.gold < cost) return false;
+  state.gold -= cost;
+  state.upgrades[track] = level + 1;
+  if (track === "soldier") {
+    // Existing soldiers level up too: recompute from base stats (generic over
+    // type) and heal by the max-HP gain so the upgrade is visible at once.
+    const mult = soldierStatMultiplier(level + 1);
+    for (const unit of state.units) {
+      if (unit.side !== "player" || unit.hp <= 0) continue;
+      const newMaxHp = Math.round((unit.baseHp || unit.maxHp) * mult);
+      unit.hp += Math.max(0, newMaxHp - unit.maxHp);
+      unit.maxHp = newMaxHp;
+      unit.damage = Math.round((unit.baseDamage || unit.damage) * mult);
+      unit.level = level + 1;
+    }
+  }
+  state.message = track === "miner"
+    ? `⛏ Miners upgraded to level ${level + 1}: +${Math.round(cfg.incomeBonusPerLevel * (level + 1) * 100)}% gold income.`
+    : `⚔️ Soldiers upgraded to level ${level + 1}: +${Math.round(cfg.statBonusPerLevel * (level + 1) * 100)}% HP and damage.`;
   return true;
 }
 function spawnEnemy(state) {
@@ -60,7 +117,7 @@ function tick(state, dt) {
   if (state.status !== "playing" || !(dt > 0)) return state;
   dt = Math.min(dt, 0.1);
   state.elapsed += dt;
-  state.gold += state.miners * CONFIG.minerIncomePerSecond * dt;
+  state.gold += minerIncomePerSecond(state) * dt;
   state.enemySpawnTimer -= dt;
   if (state.enemySpawnTimer <= 0) { spawnEnemy(state); state.enemySpawnTimer = enemySpawnInterval(state.elapsed); }
   for (const unit of state.units) {
@@ -91,7 +148,9 @@ function tick(state, dt) {
   return state;
 }
 function serialize(state) {
-  return JSON.stringify({ v: 1, gold: state.gold, miners: state.miners, elapsed: state.elapsed,
+  return JSON.stringify({ v: 1, gold: state.gold, miners: state.miners,
+    upgrades: { miner: upgradeLevel(state, "miner"), soldier: upgradeLevel(state, "soldier") },
+    elapsed: state.elapsed,
     playerCastleHp: state.playerCastleHp, enemyCastleHp: state.enemyCastleHp, kills: state.kills });
 }
 function deserialize(text) {
@@ -106,10 +165,17 @@ function deserialize(text) {
     state.playerCastleHp = num(d.playerCastleHp, CONFIG.castleHp, 1, CONFIG.castleHp);
     state.enemyCastleHp = num(d.enemyCastleHp, CONFIG.castleHp, 1, CONFIG.castleHp);
     state.kills = Math.floor(num(d.kills, 0, 0, 1e9));
+    // Old saves have no upgrades field: they load at level 0.
+    const up = (d.upgrades && typeof d.upgrades === "object") ? d.upgrades : {};
+    state.upgrades = {
+      miner: Math.floor(num(up.miner, 0, 0, CONFIG.upgrades.miner.maxLevel)),
+      soldier: Math.floor(num(up.soldier, 0, 0, CONFIG.upgrades.soldier.maxLevel)),
+    };
   } catch (e) { /* old/corrupt save: start fresh */ }
   return state;
 }
 const api = { WORLD, CONFIG, minerCost, soldierCost, enemyScale, enemySpawnInterval,
+  upgradeLevel, upgradeCost, minerIncomePerSecond, soldierStatMultiplier, buyUpgrade,
   createGame, buyMiner, buySoldier, spawnEnemy, tick, serialize, deserialize };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
 
@@ -123,7 +189,7 @@ if (typeof document !== "undefined") {
   function refreshButtons() {
     $("gold").textContent = Math.floor(state.gold);
     $("miners").textContent = state.miners;
-    $("income").textContent = state.miners * CONFIG.minerIncomePerSecond;
+    $("income").textContent = Math.round(minerIncomePerSecond(state) * 10) / 10;
     $("playerHp").textContent = Math.ceil(state.playerCastleHp);
     $("enemyHp").textContent = Math.ceil(state.enemyCastleHp);
     $("message").textContent = state.message;
@@ -133,15 +199,29 @@ if (typeof document !== "undefined") {
     $("buyMiner").disabled = state.gold < minerCost(state.miners) || state.status !== "playing";
     $("buyKnife").disabled = state.gold < soldierCost("knife") || state.status !== "playing";
     $("buyBow").disabled = state.gold < soldierCost("bow") || state.status !== "playing";
+    const mLvl = upgradeLevel(state, "miner"), sLvl = upgradeLevel(state, "soldier");
+    const mCost = upgradeCost("miner", mLvl), sCost = upgradeCost("soldier", sLvl);
+    $("upgradeMiner").textContent = isFinite(mCost)
+      ? `⛏⬆ Upgrade miners Lv${mLvl}→${mLvl + 1} (+25% income) — ${mCost} gold (4)`
+      : `⛏⬆ Miners Lv${mLvl} MAX (+125% income)`;
+    $("upgradeSoldier").textContent = isFinite(sCost)
+      ? `⚔️⬆ Upgrade soldiers Lv${sLvl}→${sLvl + 1} (+15% HP/damage) — ${sCost} gold (5)`
+      : `⚔️⬆ Soldiers Lv${sLvl} MAX (+75% HP/damage)`;
+    $("upgradeMiner").disabled = !isFinite(mCost) || state.gold < mCost || state.status !== "playing";
+    $("upgradeSoldier").disabled = !isFinite(sCost) || state.gold < sCost || state.status !== "playing";
   }
   $("buyMiner").onclick = () => { buyMiner(state); refreshButtons(); };
   $("buyKnife").onclick = () => { buySoldier(state, "knife"); refreshButtons(); };
   $("buyBow").onclick = () => { buySoldier(state, "bow"); refreshButtons(); };
+  $("upgradeMiner").onclick = () => { buyUpgrade(state, "miner"); refreshButtons(); };
+  $("upgradeSoldier").onclick = () => { buyUpgrade(state, "soldier"); refreshButtons(); };
   $("restart").onclick = () => { state = createGame(); paused = false; $("pause").textContent = "Pause"; refreshButtons(); };
   $("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; };
   document.addEventListener("keydown", e => {
     if (e.key === "1") buyMiner(state); else if (e.key === "2") buySoldier(state, "knife");
-    else if (e.key === "3") buySoldier(state, "bow"); refreshButtons();
+    else if (e.key === "3") buySoldier(state, "bow");
+    else if (e.key === "4") buyUpgrade(state, "miner");
+    else if (e.key === "5") buyUpgrade(state, "soldier"); refreshButtons();
   });
   function castle(x, color, hp, label) {
     ctx.fillStyle = color; ctx.fillRect(x - 32, 190, 64, 170);
@@ -159,18 +239,30 @@ if (typeof document !== "undefined") {
     ctx.fillStyle = "#f6c945"; ctx.beginPath(); ctx.arc(150, 345, 18, 0, 7); ctx.fill();
     ctx.fillStyle = "#222"; ctx.font = "12px sans-serif"; ctx.textAlign = "center";
     ctx.fillText("gold mine", 150, 380);
+    const minerLvl = upgradeLevel(state, "miner");
     for (let i = 0; i < Math.min(state.miners, 12); i++) {
       ctx.fillStyle = "#ffcf5c"; ctx.beginPath();
-      ctx.arc(120 + (i % 6) * 14, 322 + Math.floor(i / 6) * 16, 6, 0, 7); ctx.fill();
+      ctx.arc(120 + (i % 6) * 14, 322 + Math.floor(i / 6) * 16, 6 + minerLvl, 0, 7); ctx.fill();
+      if (minerLvl > 0) { ctx.strokeStyle = "#b8860b"; ctx.lineWidth = 2; ctx.stroke(); }
+    }
+    if (minerLvl > 0) {
+      ctx.fillStyle = "#7a5200"; ctx.font = "bold 12px sans-serif";
+      ctx.fillText(`miners Lv${minerLvl}`, 150, 395);
     }
     castle(WORLD.playerCastleX, "#4a6fa5", state.playerCastleHp, "Your castle");
     castle(WORLD.enemyCastleX, "#a54a4a", state.enemyCastleHp, "Enemy castle");
     for (const u of state.units) {
       const y = 315 + u.lane * 18;
+      const lvl = u.level || 0, radius = 11 + lvl;
       ctx.fillStyle = u.side === "player" ? (u.type === "bow" ? "#2e7d32" : "#1565c0") : "#b71c1c";
-      ctx.beginPath(); ctx.arc(u.x, y, 11, 0, 7); ctx.fill();
+      ctx.beginPath(); ctx.arc(u.x, y, radius, 0, 7); ctx.fill();
+      if (lvl > 0) { ctx.strokeStyle = "#f6c945"; ctx.lineWidth = 2; ctx.stroke(); }
       ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif";
       ctx.fillText(u.side === "enemy" ? "E" : (u.type === "bow" ? "B" : "K"), u.x, y + 4);
+      if (lvl > 0) {
+        ctx.fillStyle = "#7a5200"; ctx.font = "bold 10px sans-serif";
+        ctx.fillText(`Lv${lvl}`, u.x, y + radius + 11);
+      }
       ctx.fillStyle = "#444"; ctx.fillRect(u.x - 12, y - 18, 24, 4);
       ctx.fillStyle = "#4caf50"; ctx.fillRect(u.x - 12, y - 18, 24 * Math.max(0, u.hp) / u.maxHp, 4);
     }
@@ -192,5 +284,6 @@ if (typeof document !== "undefined") {
   refreshButtons(); draw();
   requestAnimationFrame(frame);
   window.__war = { getState: () => state, buyMiner: () => buyMiner(state),
-    buySoldier: t => buySoldier(state, t), tick: dt => tick(state, dt) };
+    buySoldier: t => buySoldier(state, t), buyUpgrade: t => buyUpgrade(state, t),
+    tick: dt => tick(state, dt) };
 }
