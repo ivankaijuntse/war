@@ -17,7 +17,7 @@
 </head>
 <body>
 <h1>⚔️ War</h1>
-<p>Miners dig gold. Gold buys soldiers. Soldiers fight the enemy forces and knock down the enemy castle — before yours falls. Keys 1 / 2 / 3 buy, 4 / 5 upgrade miners / soldiers.</p>
+<p>Miners dig gold. Gold buys soldiers. Soldiers fight the enemy forces and knock down the enemy castle — before yours falls. Key 1 buys a miner, keys 2–8 buy/unlock soldiers, keys 9 / 0 upgrade miners / soldiers. Locked weapons unlock in order for gold: axe → pistol → machine gun → rifle → assault rifle.</p>
 <div id="hud">
   <span>🪙 Gold: <span id="gold">0</span></span>
   <span>⛏ Miners: <span id="miners">1</span> (+<span id="income">2</span> gold/s)</span>
@@ -28,6 +28,11 @@
   <button id="buyMiner"></button>
   <button id="buyKnife"></button>
   <button id="buyBow"></button>
+  <button id="buyAxe"></button>
+  <button id="buyPistol"></button>
+  <button id="buyMachineGun"></button>
+  <button id="buyRifle"></button>
+  <button id="buyAssaultRifle"></button>
   <button id="upgradeMiner"></button>
   <button id="upgradeSoldier"></button>
   <button id="pause">Pause</button>
@@ -35,7 +40,7 @@
 </div>
 <p id="message"></p>
 <canvas id="game" width="1000" height="420"></canvas>
-<p>K = knife soldier (melee, tough) · B = bow soldier (shoots from far) · E = enemy. Enemy forces grow stronger over time, so keep your miners digging!</p>
+<p>K = knife · B = bow · A = axe (heavy melee) · P = pistol (cheap, fast) · M = machine gun (rapid) · R = rifle (long range, heavy) · S = assault rifle (balanced rapid) · E = enemy. Enemy forces grow stronger over time, so keep your miners digging!</p>
 <script src="game.js"></script>
 </body>
 </html>

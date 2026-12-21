@@ -146,3 +146,90 @@ test("upgrade levels save, old saves load at level 0, corrupt levels clamp (#199
   const weird = g.deserialize(JSON.stringify({ upgrades: { miner: 99, soldier: -2 } }));
   assert.deepEqual(weird.upgrades, { miner: 5, soldier: 0 });
 });
+
+test("weapons unlock in order for gold and locked soldiers cannot be bought (#197)", () => {
+  const s = g.createGame(); s.gold = 10000;
+  assert.deepEqual(g.WEAPON_ORDER, ["axe", "pistol", "machineGun", "rifle", "assaultRifle"]);
+  for (const type of g.WEAPON_ORDER) {
+    assert.equal(g.isUnlocked(s, type), false, `${type} starts locked`);
+    assert.equal(g.buySoldier(s, type), false, `${type} cannot be bought while locked`);
+  }
+  assert.equal(g.unlockWeapon(s, "pistol"), false, "cannot skip axe");
+  assert.equal(g.unlockWeapon(s, "knife"), false, "knife needs no unlock");
+  for (const type of g.WEAPON_ORDER) {
+    const before = s.gold;
+    assert.equal(g.unlockWeapon(s, type), true, `${type} unlocks in order`);
+    assert.equal(s.gold, before - g.CONFIG.soldiers[type].unlockCost);
+    assert.equal(g.unlockWeapon(s, type), false, `${type} unlocks only once`);
+    assert.equal(g.buySoldier(s, type), true, `${type} fieldable once unlocked`);
+    assert.ok(s.units.some(u => u.type === type));
+  }
+  const poor = g.createGame(); poor.gold = 10;
+  assert.equal(g.unlockWeapon(poor, "axe"), false, "unlock refuses when broke");
+  assert.equal(poor.gold, 10);
+});
+
+test("weapon stats keep their identities vs knife and bow (#197)", () => {
+  const w = g.CONFIG.soldiers, dps = t => w[t].damage / w[t].cooldown;
+  assert.ok(w.axe.hp > w.knife.hp && w.axe.damage > w.knife.damage && w.axe.range <= 25, "axe: heavy melee");
+  assert.ok(w.pistol.cost < w.bow.cost && w.pistol.range > 100 && w.pistol.cooldown < w.bow.cooldown, "pistol: cheap ranged");
+  assert.ok(w.machineGun.cooldown < w.pistol.cooldown && w.machineGun.damage < w.pistol.damage, "machine gun: rapid, low damage");
+  assert.ok(w.rifle.range > w.bow.range && w.rifle.damage > w.axe.damage && w.rifle.cooldown > w.bow.cooldown, "rifle: long range, slow, heavy");
+  assert.ok(dps("assaultRifle") > dps("machineGun") && w.assaultRifle.hp > w.machineGun.hp, "assault rifle: balanced rapid");
+  for (const type of g.WEAPON_ORDER) assert.ok(w[type].unlockCost > 0 && w[type].cost > 0);
+  const costs = g.WEAPON_ORDER.map(t => w[t].unlockCost);
+  assert.deepEqual(costs, [...costs].sort((a, b) => a - b), "unlock costs rise along the progression");
+});
+
+test("soldier upgrade multiplier applies to all 7 types, incl. newly unlocked (#197+#199)", () => {
+  const s = g.createGame(); s.gold = 100000;
+  for (const type of g.WEAPON_ORDER) assert.equal(g.unlockWeapon(s, type), true);
+  g.buyUpgrade(s, "soldier"); g.buyUpgrade(s, "soldier"); // Lv2: +30%
+  for (const type of ["knife", "bow", ...g.WEAPON_ORDER]) {
+    assert.equal(g.buySoldier(s, type), true, type);
+    const u = s.units[s.units.length - 1];
+    assert.equal(u.level, 2, type);
+    assert.equal(u.maxHp, Math.round(g.CONFIG.soldiers[type].hp * 1.3), type);
+    assert.equal(u.damage, Math.round(g.CONFIG.soldiers[type].damage * 1.3), type);
+  }
+  // Upgrading after buying also buffs already-fielded new-weapon soldiers.
+  const rifle = s.units.find(u => u.type === "rifle");
+  g.buyUpgrade(s, "soldier"); // Lv3: +45%
+  assert.equal(rifle.maxHp, Math.round(g.CONFIG.soldiers.rifle.hp * 1.45));
+  assert.equal(rifle.damage, Math.round(g.CONFIG.soldiers.rifle.damage * 1.45));
+});
+
+test("combined save round-trips unlocks + upgrade levels; partial old saves load (#212)", () => {
+  const s = g.createGame(); s.gold = 100000;
+  g.unlockWeapon(s, "axe"); g.unlockWeapon(s, "pistol");
+  g.buyUpgrade(s, "miner"); g.buyUpgrade(s, "miner"); g.buyUpgrade(s, "soldier");
+  const loaded = g.deserialize(g.serialize(s));
+  assert.deepEqual(loaded.unlocked, ["axe", "pistol"]);
+  assert.deepEqual(loaded.upgrades, { miner: 2, soldier: 1 });
+  // Only upgrades (pre-weapon save): knife/bow only, levels kept.
+  const upOnly = g.deserialize(JSON.stringify({ v: 1, gold: 50, miners: 2, upgrades: { miner: 3, soldier: 2 } }));
+  assert.deepEqual(upOnly.unlocked, []);
+  assert.deepEqual(upOnly.upgrades, { miner: 3, soldier: 2 });
+  // Only unlocks (pre-upgrade save): levels 0, unlocks kept.
+  const unOnly = g.deserialize(JSON.stringify({ v: 1, gold: 50, miners: 2, unlocked: ["axe"] }));
+  assert.deepEqual(unOnly.unlocked, ["axe"]);
+  assert.deepEqual(unOnly.upgrades, { miner: 0, soldier: 0 });
+  // Neither field, and tampered non-prefix unlocks.
+  const old = g.deserialize(JSON.stringify({ v: 1, gold: 50, miners: 2 }));
+  assert.deepEqual(old.unlocked, []); assert.deepEqual(old.upgrades, { miner: 0, soldier: 0 });
+  const tampered = g.deserialize(JSON.stringify({ gold: 50, unlocked: ["rifle", "assaultRifle", "bogus"] }));
+  assert.deepEqual(tampered.unlocked, [], "non-prefix unlocks are dropped");
+});
+
+test("hotkeys are distinct: 1 miner, 2-8 weapons, 9/0 upgrades (#212)", () => {
+  const fs = require("node:fs"), path = require("node:path");
+  const game = fs.readFileSync(path.join(__dirname, "..", "game.js"), "utf8");
+  const index = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  assert.ok(game.includes('e.key === "9") buyUpgrade(state, "miner")'));
+  assert.ok(game.includes('e.key === "0") buyUpgrade(state, "soldier")'));
+  assert.ok(!game.includes('e.key === "4") buyUpgrade') && !game.includes('e.key === "5") buyUpgrade'),
+    "upgrades no longer collide with weapon keys 4/5");
+  for (const id of ["buyAxe", "buyPistol", "buyMachineGun", "buyRifle", "buyAssaultRifle", "upgradeMiner", "upgradeSoldier"])
+    assert.ok(index.includes(`id="${id}"`), `${id} button exists`);
+  assert.ok(index.includes("9 / 0 upgrade"), "help text states upgrade keys");
+});
