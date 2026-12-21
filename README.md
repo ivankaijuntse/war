@@ -72,3 +72,41 @@ Locked weapons stay visible with their unlock requirement; a weapon can only
 be unlocked after the previous one. Unlocks are saved with the game (with
 the upgrade levels), and saves from before weapon progression load with
 knife/bow only.
+
+## Enemy scaling and castle defense
+
+The enemy side is a real opponent with a clock. Target game length is
+**3–5 minutes** for a player who keeps progressing. Simulated pacing
+(headless, deterministic): greedy economy (10 miners, then knives) wins in
+~3:00; a weapon-progression run reaches machine guns and nearly breaks the
+castle by ~5:00; weak economy (≤6 miners) is overrun around 4:00; doing
+nothing or turtling on miners only loses at ~1:55.
+
+- **Composition:** raiders (`e`, melee) from the start, archers (`a`,
+  ranged) from 1:00, brutes (`B`, tanky melee) from 2:30, gunners (`g`,
+  rapid ranged) from 4:00 — mirroring your weapon progression. First enemy
+  arrives at 12s so the opening is forgiving while you set up miners.
+- **Castle defense:** the enemy castle (3800 HP vs your 3000) is guarded by
+  a respawning turret (`T`, 25s respawn) with splash damage against
+  clustered attackers. Fortifications take reduced melee damage (turret
+  35%, castle 50%), so breaking the defense wants ranged weapons, not a
+  pure knife blob.
+- **Anti-stalemate:** enemy strength grows quadratically after 6:00,
+  outrunning the capped soldier upgrades — turtling forever loses.
+- Kill bounties scale with enemy strength (capped at 3x base).
+
+| Time | Enemy strength | Spawn interval | Squad | 6 miners income | 10 miners income |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 0:00 | x0.80 | 8.5s | 1 | 12 gold/s | 20 gold/s |
+| 1:00 | x1.15 | 7.5s | 1 | 12 gold/s | 20 gold/s |
+| 2:00 | x1.35 | 6.5s | 1 | 12 gold/s | 20 gold/s |
+| 3:00 | x1.55 | 5.5s | 2 | 12 gold/s | 20 gold/s |
+| 4:00 | x1.75 | 4.5s | 2 | 12 gold/s | 20 gold/s |
+| 5:00 | x1.95 | 3.5s | 2 | 12 gold/s | 20 gold/s |
+| 6:00 | x2.15 | 2.5s | 3 | 12 gold/s | 20 gold/s |
+| 8:00 | x3.99 | 2.5s | 3 | 12 gold/s | 20 gold/s |
+
+Soldier costs for reference: knife 30, bow 50, axe 60, pistol 45,
+machine gun 110, rifle 120, assault rifle 160 gold (plus one-time unlocks).
+The canvas shows elapsed time and current enemy strength; your units are
+blue, enemy units are red/orange/purple with HP bars.
