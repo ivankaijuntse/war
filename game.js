@@ -5,7 +5,11 @@ const WORLD = { width: 1000, height: 420, playerCastleX: 70, enemyCastleX: 930 }
 const CONFIG = {
   startGold: 60,
   minerBaseCost: 20, minerCostGrowth: 1.35, minerIncomePerSecond: 2,
-  castleHp: 500, enemyKillBounty: 5,
+  // Balance (#198): target a 3-5 minute game for a player who keeps
+  // progressing (miners -> unlocks -> upgrades). The enemy castle is
+  // tougher than the player's and defended by a respawning turret, so an
+  // early knife rush cannot end the game in the first minute.
+  castleHp: 3000, enemyCastleHp: 3800, enemyKillBounty: 5,
   soldiers: {
     knife: { label: "Knife soldier", icon: "🗡", letter: "K", cost: 30, hp: 65, damage: 9, range: 22, speed: 34, cooldown: 0.8 },
     bow: { label: "Bow soldier", icon: "🏹", letter: "B", cost: 50, hp: 42, damage: 7, range: 130, speed: 28, cooldown: 1.2 },
@@ -15,7 +19,21 @@ const CONFIG = {
     rifle: { label: "Rifle soldier", icon: "🎯", letter: "R", cost: 120, hp: 38, damage: 26, range: 230, speed: 26, cooldown: 2.2, unlockCost: 500 },
     assaultRifle: { label: "Assault rifle soldier", icon: "⚡", letter: "S", cost: 160, hp: 60, damage: 7, range: 150, speed: 30, cooldown: 0.35, unlockCost: 800 },
   },
-  enemy: { hp: 55, damage: 7, range: 22, speed: 26, cooldown: 0.9, firstSpawnAt: 4 },
+  enemy: { hp: 45, damage: 8, range: 22, speed: 27, cooldown: 0.9, firstSpawnAt: 12 },
+  // Enemy composition (#198): raiders first (forgiving setup window), then
+  // archers, brutes, and gunners join as the clock runs, mirroring the
+  // player's weapon progression. Stats are pre-scale; enemyScale() applies.
+  enemyTypes: {
+    raider: { letter: "e", color: "#b71c1c", hp: 45, damage: 8, range: 22, speed: 27, cooldown: 0.9, bounty: 8 },
+    archer: { letter: "a", color: "#e65100", hp: 32, damage: 6, range: 125, speed: 26, cooldown: 1.2, bounty: 10, from: 60 },
+    brute: { letter: "B", color: "#6a1b9a", hp: 110, damage: 16, range: 24, speed: 20, cooldown: 1.3, bounty: 20, from: 150 },
+    gunner: { letter: "g", color: "#880e4f", hp: 40, damage: 5, range: 135, speed: 28, cooldown: 0.4, bounty: 16, from: 240 },
+  },
+  // Enemy castle defense (#198): a stationary turret in front of the castle
+  // that respawns after a delay, so assaults must bring ranged units or
+  // numbers instead of trickling melee into the castle.
+  turret: { letter: "T", color: "#4e342e", hp: 420, damage: 11, range: 200, speed: 0, cooldown: 0.8, bounty: 40, respawnAfter: 25 },
+  maxEnemies: 60,
   // People upgrades (#199): two global tracks, capped so they cannot snowball
   // forever. Miner level adds +25% income per level; soldier level adds +15%
   // HP and damage per level to every player soldier type (generic stat path,
@@ -63,24 +81,50 @@ function unlockWeapon(state, type) {
   state.message = `${def.label} unlocked! Buy one for ${def.cost} gold.`;
   return true;
 }
-function enemyScale(elapsed) { return 1 + elapsed / 180; } // +100% strength every 3 min
-function enemySpawnInterval(elapsed) { return Math.max(2.5, 6 - elapsed / 60); }
+// Enemy strength curve (#198): weak during the first minute while the
+// player sets up miners (0.8x -> 1.15x), then linear pressure, then a
+// quadratic anti-stalemate term after 6 minutes so turtling forever loses
+// even against maxed upgrades (which cap at +75% soldier stats).
+function enemyScale(elapsed) {
+  const t = Math.max(0, elapsed || 0);
+  if (t < 60) return 0.8 + 0.35 * (t / 60);
+  const late = Math.max(0, t - 360);
+  return 1.15 + (t - 60) / 300 + (late / 100) * (late / 100);
+}
+function enemySpawnInterval(elapsed) {
+  const t = Math.max(0, elapsed || 0);
+  return Math.max(2.5, 8.5 - t / 60); // 8.5s early -> 2.5s floor from 6 min
+}
+// Squads grow as well as individual strength: 1 early, 2 from 3 min, 3 from 5.5 min.
+function enemySquadSize(elapsed) { return elapsed >= 330 ? 3 : elapsed >= 180 ? 2 : 1; }
+// Deterministic composition rotation (no RNG, so sims/tests reproduce):
+// archers join at 60s, brutes at 150s, gunners at 240s.
+function enemyTypeForSpawn(elapsed, count) {
+  const pattern = elapsed >= 240 ? ["gunner", "raider", "archer", "brute", "raider", "gunner"]
+    : elapsed >= 150 ? ["raider", "archer", "raider", "brute"]
+    : elapsed >= 60 ? ["raider", "raider", "archer"]
+    : ["raider"];
+  return pattern[Math.abs(count | 0) % pattern.length];
+}
 let nextId = 1;
 function makeUnit(side, type, x, lane, scale, level) {
-  const base = side === "player" ? CONFIG.soldiers[type] : CONFIG.enemy;
+  const base = side === "player" ? CONFIG.soldiers[type]
+    : type === "turret" ? CONFIG.turret : (CONFIG.enemyTypes[type] || CONFIG.enemy);
   const lvl = side === "player" ? (level || 0) : 0;
   const mult = (scale || 1) * soldierStatMultiplier(lvl);
   const hp = Math.round(base.hp * mult);
   return { id: nextId++, side, type, x, lane, hp, maxHp: hp, level: lvl,
     baseHp: base.hp, baseDamage: base.damage,
     damage: Math.round(base.damage * mult), range: base.range,
-    speed: base.speed, cooldown: base.cooldown, attackTimer: 0 };
+    speed: base.speed, cooldown: base.cooldown, attackTimer: 0,
+    bounty: base.bounty || CONFIG.enemyKillBounty };
 }
 function createGame() {
   return { gold: CONFIG.startGold, miners: 1, upgrades: { miner: 0, soldier: 0 },
     elapsed: 0, status: "playing",
-    playerCastleHp: CONFIG.castleHp, enemyCastleHp: CONFIG.castleHp,
+    playerCastleHp: CONFIG.castleHp, enemyCastleHp: CONFIG.enemyCastleHp,
     units: [], unlocked: [], enemySpawnTimer: CONFIG.enemy.firstSpawnAt, laneCursor: 0,
+    enemySpawnCount: 0, turretTimer: 0,
     kills: 0, message: "Buy miners for gold, then send soldiers at the enemy castle!" };
 }
 function buyMiner(state) {
@@ -124,9 +168,18 @@ function buyUpgrade(state, track) {
     : `⚔️ Soldiers upgraded to level ${level + 1}: +${Math.round(cfg.statBonusPerLevel * (level + 1) * 100)}% HP and damage.`;
   return true;
 }
-function spawnEnemy(state) {
+function spawnEnemy(state, type) {
   state.laneCursor = (state.laneCursor + 1) % 5;
-  state.units.push(makeUnit("enemy", "enemy", WORLD.enemyCastleX - 45, state.laneCursor, enemyScale(state.elapsed)));
+  const kind = type || enemyTypeForSpawn(state.elapsed, state.enemySpawnCount || 0);
+  state.enemySpawnCount = (state.enemySpawnCount || 0) + 1;
+  state.units.push(makeUnit("enemy", kind, WORLD.enemyCastleX - 45, state.laneCursor, enemyScale(state.elapsed)));
+}
+function spawnTurret(state) {
+  // Slightly softer scaling than field units so a late assault can still
+  // break through; it respawns on a timer after being destroyed.
+  const turret = makeUnit("enemy", "turret", WORLD.enemyCastleX - 55, 2, 0.8 * enemyScale(state.elapsed));
+  state.units.push(turret);
+  return turret;
 }
 function nearestFoe(state, unit) {
   let best = null, bestDist = Infinity;
@@ -143,7 +196,16 @@ function tick(state, dt) {
   state.elapsed += dt;
   state.gold += minerIncomePerSecond(state) * dt;
   state.enemySpawnTimer -= dt;
-  if (state.enemySpawnTimer <= 0) { spawnEnemy(state); state.enemySpawnTimer = enemySpawnInterval(state.elapsed); }
+  if (state.enemySpawnTimer <= 0) {
+    const alive = state.units.reduce((n, u) => n + (u.side === "enemy" && u.type !== "turret" ? 1 : 0), 0);
+    const squad = Math.min(enemySquadSize(state.elapsed), Math.max(0, CONFIG.maxEnemies - alive));
+    for (let i = 0; i < squad; i++) spawnEnemy(state);
+    state.enemySpawnTimer = enemySpawnInterval(state.elapsed);
+  }
+  if (!state.units.some(u => u.type === "turret" && u.hp > 0)) {
+    state.turretTimer = (state.turretTimer || 0) - dt;
+    if (state.turretTimer <= 0) { spawnTurret(state); state.turretTimer = CONFIG.turret.respawnAfter; }
+  }
   for (const unit of state.units) {
     if (unit.hp <= 0) continue;
     unit.attackTimer -= dt;
@@ -151,10 +213,26 @@ function tick(state, dt) {
     const castleX = unit.side === "player" ? WORLD.enemyCastleX : WORLD.playerCastleX;
     const { foe, dist } = nearestFoe(state, unit);
     if (foe && dist <= unit.range) {
-      if (unit.attackTimer <= 0) { foe.hp -= unit.damage; unit.attackTimer = unit.cooldown; }
+      if (unit.attackTimer <= 0) {
+        // Fortifications shrug off melee: the turret takes 35% damage from
+        // short-range units, so breaking the castle defense wants ranged
+        // weapons (bow and the #197 progression), not a pure knife blob.
+        foe.hp -= (foe.type === "turret" && unit.range <= 25)
+          ? Math.max(1, Math.round(unit.damage * 0.35)) : unit.damage;
+        unit.attackTimer = unit.cooldown;
+        if (unit.type === "turret") {
+          // Splash: clustered melee blobs assaulting the castle take half
+          // damage around the target, so ranged units / spreading matter.
+          for (const other of state.units)
+            if (other.side !== unit.side && other !== foe && other.hp > 0 && Math.abs(other.x - foe.x) <= 45)
+              other.hp -= Math.round(unit.damage / 2);
+        }
+      }
     } else if (Math.abs(castleX - unit.x) <= unit.range + 25) {
       if (unit.attackTimer <= 0) {
-        if (unit.side === "player") state.enemyCastleHp -= unit.damage; else state.playerCastleHp -= unit.damage;
+        const castleDamage = (unit.side === "player" && unit.range <= 25)
+          ? Math.max(1, Math.round(unit.damage * 0.5)) : unit.damage;
+        if (unit.side === "player") state.enemyCastleHp -= castleDamage; else state.playerCastleHp -= castleDamage;
         unit.attackTimer = unit.cooldown;
       }
     } else {
@@ -163,7 +241,8 @@ function tick(state, dt) {
   }
   for (const unit of state.units) {
     if (unit.hp <= 0 && unit.side === "enemy" && !unit.counted) {
-      unit.counted = true; state.kills += 1; state.gold += CONFIG.enemyKillBounty;
+      unit.counted = true; state.kills += 1;
+      state.gold += Math.round((unit.bounty || CONFIG.enemyKillBounty) * Math.min(3, enemyScale(state.elapsed)));
     }
   }
   state.units = state.units.filter(u => u.hp > 0);
@@ -188,7 +267,7 @@ function deserialize(text) {
     state.miners = Math.floor(num(d.miners, 1, 1, 10000));
     state.elapsed = num(d.elapsed, 0, 0, 1e9);
     state.playerCastleHp = num(d.playerCastleHp, CONFIG.castleHp, 1, CONFIG.castleHp);
-    state.enemyCastleHp = num(d.enemyCastleHp, CONFIG.castleHp, 1, CONFIG.castleHp);
+    state.enemyCastleHp = num(d.enemyCastleHp, CONFIG.enemyCastleHp, 1, CONFIG.enemyCastleHp);
     state.kills = Math.floor(num(d.kills, 0, 0, 1e9));
     // Old saves have no upgrades field: they load at level 0.
     const up = (d.upgrades && typeof d.upgrades === "object") ? d.upgrades : {};
@@ -208,7 +287,7 @@ function deserialize(text) {
   return state;
 }
 const api = { WORLD, CONFIG, WEAPON_ORDER, minerCost, soldierCost, isUnlocked, unlockWeapon,
-  enemyScale, enemySpawnInterval,
+  enemyScale, enemySpawnInterval, enemySquadSize, enemyTypeForSpawn, spawnTurret,
   upgradeLevel, upgradeCost, minerIncomePerSecond, soldierStatMultiplier, buyUpgrade,
   createGame, buyMiner, buySoldier, spawnEnemy, tick, serialize, deserialize };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -276,14 +355,14 @@ if (typeof document !== "undefined") {
     else { const wb = WEAPON_BUTTONS[Number(e.key) - 2]; if (wb) weaponAction(wb[1]); }
     refreshButtons();
   });
-  function castle(x, color, hp, label) {
+  function castle(x, color, hp, label, maxHp) {
     ctx.fillStyle = color; ctx.fillRect(x - 32, 190, 64, 170);
     ctx.fillRect(x - 38, 165, 20, 45); ctx.fillRect(x + 18, 165, 20, 45);
     ctx.fillStyle = "#222"; ctx.fillRect(x - 10, 300, 20, 60);
     ctx.fillStyle = "#fff"; ctx.font = "bold 14px sans-serif"; ctx.textAlign = "center";
     ctx.fillText(label, x, 150);
     ctx.fillStyle = "#444"; ctx.fillRect(x - 40, 128, 80, 10);
-    ctx.fillStyle = "#4caf50"; ctx.fillRect(x - 40, 128, 80 * Math.max(0, hp) / CONFIG.castleHp, 10);
+    ctx.fillStyle = "#4caf50"; ctx.fillRect(x - 40, 128, 80 * Math.max(0, hp) / (maxHp || CONFIG.castleHp), 10);
   }
   function draw() {
     ctx.clearRect(0, 0, WORLD.width, WORLD.height);
@@ -302,16 +381,23 @@ if (typeof document !== "undefined") {
       ctx.fillStyle = "#7a5200"; ctx.font = "bold 12px sans-serif";
       ctx.fillText(`miners Lv${minerLvl}`, 150, 395);
     }
-    castle(WORLD.playerCastleX, "#4a6fa5", state.playerCastleHp, "Your castle");
-    castle(WORLD.enemyCastleX, "#a54a4a", state.enemyCastleHp, "Enemy castle");
+    castle(WORLD.playerCastleX, "#4a6fa5", state.playerCastleHp, "Your castle", CONFIG.castleHp);
+    castle(WORLD.enemyCastleX, "#a54a4a", state.enemyCastleHp, "Enemy castle", CONFIG.enemyCastleHp);
+    const mins = Math.floor(state.elapsed / 60), secs = Math.floor(state.elapsed % 60);
+    ctx.fillStyle = "#222"; ctx.font = "bold 15px sans-serif"; ctx.textAlign = "center";
+    ctx.fillText(`⏱ ${mins}:${String(secs).padStart(2, "0")} · enemy strength x${enemyScale(state.elapsed).toFixed(1)}`, WORLD.width / 2, 28);
     for (const u of state.units) {
       const y = 315 + u.lane * 18;
-      const lvl = u.level || 0, radius = 11 + lvl;
-      ctx.fillStyle = u.side === "player" ? "#1565c0" : "#b71c1c";
-      ctx.beginPath(); ctx.arc(u.x, y, radius, 0, 7); ctx.fill();
+      const lvl = u.level || 0, radius = u.type === "turret" ? 16 : u.type === "brute" ? 14 : 11 + lvl;
+      ctx.fillStyle = u.side === "player" ? "#1565c0"
+        : u.type === "turret" ? CONFIG.turret.color : (CONFIG.enemyTypes[u.type] || CONFIG.enemyTypes.raider).color;
+      if (u.type === "turret") ctx.fillRect(u.x - radius, y - radius, radius * 2, radius * 2);
+      else { ctx.beginPath(); ctx.arc(u.x, y, radius, 0, 7); ctx.fill(); }
       if (lvl > 0) { ctx.strokeStyle = "#f6c945"; ctx.lineWidth = 2; ctx.stroke(); }
       ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif";
-      ctx.fillText(u.side === "enemy" ? "E" : CONFIG.soldiers[u.type].letter, u.x, y + 4);
+      ctx.fillText(u.side === "enemy"
+        ? (u.type === "turret" ? CONFIG.turret.letter : (CONFIG.enemyTypes[u.type] || CONFIG.enemyTypes.raider).letter)
+        : CONFIG.soldiers[u.type].letter, u.x, y + 4);
       if (lvl > 0) {
         ctx.fillStyle = "#7a5200"; ctx.font = "bold 10px sans-serif";
         ctx.fillText(`Lv${lvl}`, u.x, y + radius + 11);

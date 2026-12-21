@@ -71,7 +71,7 @@ test("restart state is a fresh game", () => {
   const s = g.createGame();
   assert.equal(s.status, "playing");
   assert.equal(s.playerCastleHp, g.CONFIG.castleHp);
-  assert.equal(s.enemyCastleHp, g.CONFIG.castleHp);
+  assert.equal(s.enemyCastleHp, g.CONFIG.enemyCastleHp); // #198: enemy castle is tougher
   assert.equal(s.units.length, 0);
 });
 
@@ -232,4 +232,89 @@ test("hotkeys are distinct: 1 miner, 2-8 weapons, 9/0 upgrades (#212)", () => {
   for (const id of ["buyAxe", "buyPistol", "buyMachineGun", "buyRifle", "buyAssaultRifle", "upgradeMiner", "upgradeSoldier"])
     assert.ok(index.includes(`id="${id}"`), `${id} button exists`);
   assert.ok(index.includes("9 / 0 upgrade"), "help text states upgrade keys");
+});
+
+test("enemy scaling curve: forgiving opening, linear mid, quadratic anti-stalemate (#198)", () => {
+  assert.equal(g.enemyScale(0), 0.8);
+  assert.ok(Math.abs(g.enemyScale(60) - 1.15) < 1e-9);
+  assert.ok(g.enemyScale(120) > g.enemyScale(60));
+  assert.ok(g.enemyScale(300) > g.enemyScale(180));
+  // Anti-stalemate: growth accelerates after 6 minutes, outrunning the
+  // capped +75% soldier upgrade, so turtling forever cannot hold.
+  const midGain = g.enemyScale(360) - g.enemyScale(300);
+  const lateGain = g.enemyScale(600) - g.enemyScale(540);
+  assert.ok(lateGain > midGain * 2, `late gain ${lateGain} vs mid ${midGain}`);
+  assert.ok(g.enemyScale(600) > 5);
+  assert.equal(g.enemySpawnInterval(0), 8.5);
+  assert.ok(g.enemySpawnInterval(240) < g.enemySpawnInterval(60));
+  assert.equal(g.enemySpawnInterval(100000), 2.5);
+  assert.deepEqual([0, 179, 180, 329, 330].map(t => g.enemySquadSize(t)), [1, 1, 2, 2, 3]);
+});
+
+test("enemy composition unlocks over time, deterministically (#198)", () => {
+  assert.equal(g.enemyTypeForSpawn(0, 3), "raider");
+  assert.equal(g.enemyTypeForSpawn(59, 2), "raider");
+  assert.ok([0, 1, 2].map(c => g.enemyTypeForSpawn(60, c)).includes("archer"));
+  assert.ok([0, 1, 2, 3].map(c => g.enemyTypeForSpawn(150, c)).includes("brute"));
+  assert.ok([0, 1, 2, 3, 4, 5].map(c => g.enemyTypeForSpawn(240, c)).includes("gunner"));
+  const s = g.createGame(); s.elapsed = 240;
+  for (let i = 0; i < 6; i++) g.spawnEnemy(s);
+  const types = s.units.map(u => u.type);
+  assert.ok(types.includes("gunner") && types.includes("brute") && types.includes("archer"));
+  const brute = s.units.find(u => u.type === "brute");
+  const raider = s.units.find(u => u.type === "raider");
+  assert.ok(brute.maxHp > raider.maxHp * 2, "brute is the tank");
+  assert.ok(s.units.find(u => u.type === "archer").range > 100, "archer is ranged");
+});
+
+test("enemy castle turret defends, splashes melee blobs, and respawns (#198)", () => {
+  const s = g.createGame();
+  g.tick(s, 0.1);
+  const turret = s.units.find(u => u.type === "turret");
+  assert.ok(turret, "turret spawns on first tick");
+  assert.equal(turret.speed, 0);
+  assert.ok(Math.abs(turret.x - (g.WORLD.enemyCastleX - 55)) < 1);
+  // Turret shoots clustered player units: target takes full, neighbour half.
+  s.gold = 10000; g.buySoldier(s, "knife"); g.buySoldier(s, "knife");
+  const [a, b] = s.units.filter(u => u.side === "player");
+  a.x = turret.x - 100; b.x = turret.x - 110; turret.attackTimer = 0;
+  const hpA = a.hp, hpB = b.hp;
+  g.tick(s, 0.1);
+  assert.ok(a.hp < hpA && b.hp < hpB, "splash hits the cluster");
+  assert.ok(hpA - a.hp > hpB - b.hp, "primary target takes more");
+  // Melee damage against the turret is reduced by fortification armor.
+  a.x = turret.x - 20; b.x = 200; a.attackTimer = 0;
+  const turretHp = turret.hp;
+  g.tick(s, 0.1);
+  assert.equal(turretHp - turret.hp, Math.max(1, Math.round(a.damage * 0.35)));
+  // Destroyed turret respawns after the delay.
+  turret.hp = 0; s.turretTimer = 0.05;
+  g.tick(s, 0.1); g.tick(s, 0.1);
+  assert.ok(s.units.some(u => u.type === "turret" && u.hp > 0), "turret respawned");
+});
+
+test("early game is forgiving and turtling loses to scaling (#198)", () => {
+  const s = g.createGame();
+  for (let t = 0; t < 11; t += 0.1) g.tick(s, 0.1);
+  assert.equal(s.units.filter(u => u.side === "enemy" && u.type !== "turret").length, 0,
+    "no field enemies in the first 11 seconds");
+  assert.equal(s.playerCastleHp, g.CONFIG.castleHp);
+  // Turtle: miners + miner upgrades only, never any soldiers.
+  const turtle = g.createGame();
+  for (let t = 0; t < 600 && turtle.status === "playing"; t += 0.1) {
+    if (!g.buyMiner(turtle)) g.buyUpgrade(turtle, "miner");
+    g.tick(turtle, 0.1);
+  }
+  assert.equal(turtle.status, "lost");
+  assert.ok(turtle.elapsed < 300, `turtle fell at ${Math.round(turtle.elapsed)}s`);
+});
+
+test("simulated pacing: greedy economy wins in 3-5 minutes (#198)", () => {
+  const s = g.createGame();
+  while (s.status === "playing" && s.elapsed < 600) {
+    if (s.miners < 10) g.buyMiner(s); else g.buySoldier(s, "knife");
+    g.tick(s, 0.1);
+  }
+  assert.equal(s.status, "won");
+  assert.ok(s.elapsed > 120 && s.elapsed < 300, `won at ${Math.round(s.elapsed)}s`);
 });
