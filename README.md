@@ -34,3 +34,20 @@ node --test
 ```
 
 CI (`.github/workflows/ci.yml`) runs the same tests on every push and PR.
+
+## People upgrades
+
+Two global upgrade tracks (buttons or keys `4` / `5`), each capped at level 5
+so they cannot snowball forever. Buttons show the current level, the next
+level's effect, and its gold cost before you buy; upgraded people are drawn
+bigger with a gold ring and a level badge.
+
+- ⛏⬆ **Upgrade miners** — +25% gold income per level (level 5: +125%).
+  Costs 80 / 160 / 320 / 640 / 1280 gold.
+- ⚔️⬆ **Upgrade soldiers** — +15% HP and damage per level (level 5: +75%)
+  for every soldier type, existing and newly bought; wounded soldiers heal
+  by the max-HP gain. Costs 75 / 150 / 300 / 600 / 1200 gold.
+
+Enemy people do not upgrade; enemy strength comes from the time scaling.
+Upgrade levels auto-save with the rest of the game, and older saves load at
+level 0.

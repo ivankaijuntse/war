@@ -74,3 +74,75 @@ test("restart state is a fresh game", () => {
   assert.equal(s.enemyCastleHp, g.CONFIG.castleHp);
   assert.equal(s.units.length, 0);
 });
+
+test("upgrade costs scale, cap at level 5, and refuse when broke or maxed (#199)", () => {
+  assert.equal(g.upgradeCost("miner", 0), 80);
+  assert.equal(g.upgradeCost("miner", 1), 160);
+  assert.equal(g.upgradeCost("miner", 4), 1280);
+  assert.equal(g.upgradeCost("soldier", 0), 75);
+  assert.equal(g.upgradeCost("soldier", 4), 1200);
+  assert.equal(g.upgradeCost("miner", 5), Infinity);
+  assert.equal(g.upgradeCost("nope", 0), Infinity);
+  const s = g.createGame(); // 60 gold: cannot afford either upgrade yet
+  assert.equal(g.buyUpgrade(s, "miner"), false);
+  assert.equal(g.buyUpgrade(s, "soldier"), false);
+  s.gold = 100000;
+  for (let i = 0; i < 5; i++) assert.equal(g.buyUpgrade(s, "miner"), true);
+  assert.equal(s.upgrades.miner, 5);
+  assert.equal(g.buyUpgrade(s, "miner"), false, "capped at max level");
+  assert.equal(g.buyUpgrade(s, "nope"), false);
+});
+
+test("miner upgrades raise income per level (#199)", () => {
+  const s = g.createGame(); s.gold = 100000; s.miners = 4;
+  assert.equal(g.minerIncomePerSecond(s), 8); // 4 miners x 2 gold/s
+  g.buyUpgrade(s, "miner");
+  assert.equal(g.minerIncomePerSecond(s), 10); // +25%
+  const gold0 = s.gold;
+  for (let i = 0; i < 10; i++) g.tick(s, 0.1); // 1s, before first enemy
+  assert.ok(Math.abs(s.gold - (gold0 + 10)) < 1e-6);
+  for (let i = 0; i < 4; i++) g.buyUpgrade(s, "miner");
+  assert.equal(g.minerIncomePerSecond(s), 18); // level 5: +125%, capped
+});
+
+test("soldier upgrades buff existing and new soldiers of every type (#199)", () => {
+  const s = g.createGame(); s.gold = 100000;
+  g.buySoldier(s, "knife"); g.buySoldier(s, "bow");
+  const knife = s.units.find(u => u.type === "knife");
+  const bow = s.units.find(u => u.type === "bow");
+  assert.equal(knife.maxHp, 65); assert.equal(knife.damage, 9); assert.equal(knife.level, 0);
+  knife.hp = 40; // wounded: upgrade heals by the max-HP gain
+  assert.equal(g.buyUpgrade(s, "soldier"), true);
+  assert.equal(knife.level, 1);
+  assert.equal(knife.maxHp, Math.round(65 * 1.15));
+  assert.equal(knife.hp, 40 + (knife.maxHp - 65));
+  assert.equal(knife.damage, Math.round(9 * 1.15));
+  assert.equal(bow.maxHp, Math.round(42 * 1.15));
+  assert.equal(bow.damage, Math.round(7 * 1.15));
+  assert.equal(bow.range, 130, "range stays the weapon's identity");
+  g.buySoldier(s, "knife");
+  const fresh = s.units[s.units.length - 1];
+  assert.equal(fresh.level, 1);
+  assert.equal(fresh.maxHp, knife.maxHp);
+  for (let i = 0; i < 4; i++) g.buyUpgrade(s, "soldier");
+  assert.equal(s.upgrades.soldier, 5);
+  assert.equal(knife.maxHp, Math.round(65 * 1.75), "level 5: +75%, capped");
+  assert.equal(g.buyUpgrade(s, "soldier"), false);
+  // Enemies never take the player upgrade.
+  g.spawnEnemy(s);
+  const enemy = s.units.find(u => u.side === "enemy");
+  assert.equal(enemy.level, 0);
+  assert.equal(enemy.maxHp, Math.round(g.CONFIG.enemy.hp * g.enemyScale(s.elapsed)));
+});
+
+test("upgrade levels save, old saves load at level 0, corrupt levels clamp (#199)", () => {
+  const s = g.createGame(); s.gold = 100000;
+  g.buyUpgrade(s, "miner"); g.buyUpgrade(s, "miner"); g.buyUpgrade(s, "soldier");
+  const loaded = g.deserialize(g.serialize(s));
+  assert.deepEqual(loaded.upgrades, { miner: 2, soldier: 1 });
+  const old = g.deserialize(JSON.stringify({ v: 1, gold: 50, miners: 3 }));
+  assert.deepEqual(old.upgrades, { miner: 0, soldier: 0 });
+  assert.equal(old.miners, 3);
+  const weird = g.deserialize(JSON.stringify({ upgrades: { miner: 99, soldier: -2 } }));
+  assert.deepEqual(weird.upgrades, { miner: 5, soldier: 0 });
+});
