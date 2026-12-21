@@ -7,8 +7,13 @@ const CONFIG = {
   minerBaseCost: 20, minerCostGrowth: 1.35, minerIncomePerSecond: 2,
   castleHp: 500, enemyKillBounty: 5,
   soldiers: {
-    knife: { label: "Knife soldier", cost: 30, hp: 65, damage: 9, range: 22, speed: 34, cooldown: 0.8 },
-    bow: { label: "Bow soldier", cost: 50, hp: 42, damage: 7, range: 130, speed: 28, cooldown: 1.2 },
+    knife: { label: "Knife soldier", icon: "🗡", letter: "K", cost: 30, hp: 65, damage: 9, range: 22, speed: 34, cooldown: 0.8 },
+    bow: { label: "Bow soldier", icon: "🏹", letter: "B", cost: 50, hp: 42, damage: 7, range: 130, speed: 28, cooldown: 1.2 },
+    axe: { label: "Axe soldier", icon: "🪓", letter: "A", cost: 60, hp: 95, damage: 18, range: 22, speed: 30, cooldown: 1.1, unlockCost: 75 },
+    pistol: { label: "Pistol soldier", icon: "🔫", letter: "P", cost: 45, hp: 40, damage: 6, range: 110, speed: 32, cooldown: 0.5, unlockCost: 150 },
+    machineGun: { label: "Machine gun soldier", icon: "💥", letter: "M", cost: 110, hp: 48, damage: 3, range: 120, speed: 26, cooldown: 0.18, unlockCost: 300 },
+    rifle: { label: "Rifle soldier", icon: "🎯", letter: "R", cost: 120, hp: 38, damage: 26, range: 230, speed: 26, cooldown: 2.2, unlockCost: 500 },
+    assaultRifle: { label: "Assault rifle soldier", icon: "⚡", letter: "S", cost: 160, hp: 60, damage: 7, range: 150, speed: 30, cooldown: 0.35, unlockCost: 800 },
   },
   enemy: { hp: 55, damage: 7, range: 22, speed: 26, cooldown: 0.9, firstSpawnAt: 4 },
   // People upgrades (#199): two global tracks, capped so they cannot snowball
@@ -39,6 +44,25 @@ function minerIncomePerSecond(state) {
 function soldierStatMultiplier(level) {
   return 1 + CONFIG.upgrades.soldier.statBonusPerLevel * Math.min(CONFIG.upgrades.soldier.maxLevel, Math.max(0, level || 0));
 }
+// Earnable weapons unlock in this order, each for a one-time gold cost;
+// knife and bow are available from the start. Soldier upgrades apply to
+// every type through makeUnit/buyUpgrade's generic stat path.
+const WEAPON_ORDER = ["axe", "pistol", "machineGun", "rifle", "assaultRifle"];
+function isUnlocked(state, type) {
+  return !!CONFIG.soldiers[type] && (!CONFIG.soldiers[type].unlockCost || (state.unlocked || []).includes(type));
+}
+function unlockWeapon(state, type) {
+  const def = CONFIG.soldiers[type];
+  if (state.status !== "playing" || !def || !def.unlockCost || isUnlocked(state, type)) return false;
+  const idx = WEAPON_ORDER.indexOf(type);
+  if (idx > 0 && !isUnlocked(state, WEAPON_ORDER[idx - 1])) return false; // earn in order
+  if (state.gold < def.unlockCost) return false;
+  state.gold -= def.unlockCost;
+  if (!Array.isArray(state.unlocked)) state.unlocked = [];
+  state.unlocked.push(type);
+  state.message = `${def.label} unlocked! Buy one for ${def.cost} gold.`;
+  return true;
+}
 function enemyScale(elapsed) { return 1 + elapsed / 180; } // +100% strength every 3 min
 function enemySpawnInterval(elapsed) { return Math.max(2.5, 6 - elapsed / 60); }
 let nextId = 1;
@@ -56,7 +80,7 @@ function createGame() {
   return { gold: CONFIG.startGold, miners: 1, upgrades: { miner: 0, soldier: 0 },
     elapsed: 0, status: "playing",
     playerCastleHp: CONFIG.castleHp, enemyCastleHp: CONFIG.castleHp,
-    units: [], enemySpawnTimer: CONFIG.enemy.firstSpawnAt, laneCursor: 0,
+    units: [], unlocked: [], enemySpawnTimer: CONFIG.enemy.firstSpawnAt, laneCursor: 0,
     kills: 0, message: "Buy miners for gold, then send soldiers at the enemy castle!" };
 }
 function buyMiner(state) {
@@ -66,7 +90,7 @@ function buyMiner(state) {
 }
 function buySoldier(state, type) {
   const cost = soldierCost(type);
-  if (state.status !== "playing" || !isFinite(cost) || state.gold < cost) return false;
+  if (state.status !== "playing" || !isFinite(cost) || !isUnlocked(state, type) || state.gold < cost) return false;
   state.gold -= cost;
   state.laneCursor = (state.laneCursor + 1) % 5;
   state.units.push(makeUnit("player", type, WORLD.playerCastleX + 45, state.laneCursor, 1,
@@ -151,7 +175,8 @@ function serialize(state) {
   return JSON.stringify({ v: 1, gold: state.gold, miners: state.miners,
     upgrades: { miner: upgradeLevel(state, "miner"), soldier: upgradeLevel(state, "soldier") },
     elapsed: state.elapsed,
-    playerCastleHp: state.playerCastleHp, enemyCastleHp: state.enemyCastleHp, kills: state.kills });
+    playerCastleHp: state.playerCastleHp, enemyCastleHp: state.enemyCastleHp, kills: state.kills,
+    unlocked: WEAPON_ORDER.filter(t => isUnlocked(state, t)) });
 }
 function deserialize(text) {
   const state = createGame();
@@ -171,10 +196,19 @@ function deserialize(text) {
       miner: Math.floor(num(up.miner, 0, 0, CONFIG.upgrades.miner.maxLevel)),
       soldier: Math.floor(num(up.soldier, 0, 0, CONFIG.upgrades.soldier.maxLevel)),
     };
+    // Old saves have no unlocked list (knife/bow only). Accept only the
+    // earned in-order prefix, so a tampered save cannot skip ahead.
+    if (Array.isArray(d.unlocked)) {
+      for (const type of WEAPON_ORDER) {
+        if (!d.unlocked.includes(type)) break;
+        state.unlocked.push(type);
+      }
+    }
   } catch (e) { /* old/corrupt save: start fresh */ }
   return state;
 }
-const api = { WORLD, CONFIG, minerCost, soldierCost, enemyScale, enemySpawnInterval,
+const api = { WORLD, CONFIG, WEAPON_ORDER, minerCost, soldierCost, isUnlocked, unlockWeapon,
+  enemyScale, enemySpawnInterval,
   upgradeLevel, upgradeCost, minerIncomePerSecond, soldierStatMultiplier, buyUpgrade,
   createGame, buyMiner, buySoldier, spawnEnemy, tick, serialize, deserialize };
 if (typeof module !== "undefined" && module.exports) module.exports = api;
@@ -194,34 +228,53 @@ if (typeof document !== "undefined") {
     $("enemyHp").textContent = Math.ceil(state.enemyCastleHp);
     $("message").textContent = state.message;
     $("buyMiner").textContent = `⛏ Buy miner — ${minerCost(state.miners)} gold (1)`;
-    $("buyKnife").textContent = `🗡 Knife soldier — ${soldierCost("knife")} gold (2)`;
-    $("buyBow").textContent = `🏹 Bow soldier — ${soldierCost("bow")} gold (3)`;
     $("buyMiner").disabled = state.gold < minerCost(state.miners) || state.status !== "playing";
-    $("buyKnife").disabled = state.gold < soldierCost("knife") || state.status !== "playing";
-    $("buyBow").disabled = state.gold < soldierCost("bow") || state.status !== "playing";
+    // Keys 2-8 buy/unlock weapons in order; 9/0 are the people upgrades.
+    WEAPON_BUTTONS.forEach(([id, type], i) => {
+      const def = CONFIG.soldiers[type], btn = $(id);
+      if (!btn) return;
+      if (isUnlocked(state, type)) {
+        btn.textContent = `${def.icon} ${def.label} — ${def.cost} gold (${i + 2})`;
+        btn.disabled = state.gold < def.cost || state.status !== "playing";
+      } else {
+        const prev = WEAPON_ORDER[WEAPON_ORDER.indexOf(type) - 1];
+        const needsPrev = prev && !isUnlocked(state, prev);
+        btn.textContent = needsPrev
+          ? `🔒 ${def.label} — unlock ${CONFIG.soldiers[prev].label} first (${i + 2})`
+          : `🔒 ${def.label} — unlock for ${def.unlockCost} gold (${i + 2})`;
+        btn.disabled = needsPrev || state.gold < def.unlockCost || state.status !== "playing";
+      }
+    });
     const mLvl = upgradeLevel(state, "miner"), sLvl = upgradeLevel(state, "soldier");
     const mCost = upgradeCost("miner", mLvl), sCost = upgradeCost("soldier", sLvl);
     $("upgradeMiner").textContent = isFinite(mCost)
-      ? `⛏⬆ Upgrade miners Lv${mLvl}→${mLvl + 1} (+25% income) — ${mCost} gold (4)`
+      ? `⛏⬆ Upgrade miners Lv${mLvl}→${mLvl + 1} (+25% income) — ${mCost} gold (9)`
       : `⛏⬆ Miners Lv${mLvl} MAX (+125% income)`;
     $("upgradeSoldier").textContent = isFinite(sCost)
-      ? `⚔️⬆ Upgrade soldiers Lv${sLvl}→${sLvl + 1} (+15% HP/damage) — ${sCost} gold (5)`
+      ? `⚔️⬆ Upgrade soldiers Lv${sLvl}→${sLvl + 1} (+15% HP/damage) — ${sCost} gold (0)`
       : `⚔️⬆ Soldiers Lv${sLvl} MAX (+75% HP/damage)`;
     $("upgradeMiner").disabled = !isFinite(mCost) || state.gold < mCost || state.status !== "playing";
     $("upgradeSoldier").disabled = !isFinite(sCost) || state.gold < sCost || state.status !== "playing";
   }
+  const WEAPON_BUTTONS = [["buyKnife", "knife"], ["buyBow", "bow"], ["buyAxe", "axe"],
+    ["buyPistol", "pistol"], ["buyMachineGun", "machineGun"], ["buyRifle", "rifle"],
+    ["buyAssaultRifle", "assaultRifle"]];
+  function weaponAction(type) {
+    if (isUnlocked(state, type)) buySoldier(state, type); else unlockWeapon(state, type);
+    refreshButtons();
+  }
   $("buyMiner").onclick = () => { buyMiner(state); refreshButtons(); };
-  $("buyKnife").onclick = () => { buySoldier(state, "knife"); refreshButtons(); };
-  $("buyBow").onclick = () => { buySoldier(state, "bow"); refreshButtons(); };
+  for (const [id, type] of WEAPON_BUTTONS) { const b = $(id); if (b) b.onclick = () => weaponAction(type); }
   $("upgradeMiner").onclick = () => { buyUpgrade(state, "miner"); refreshButtons(); };
   $("upgradeSoldier").onclick = () => { buyUpgrade(state, "soldier"); refreshButtons(); };
   $("restart").onclick = () => { state = createGame(); paused = false; $("pause").textContent = "Pause"; refreshButtons(); };
   $("pause").onclick = () => { paused = !paused; $("pause").textContent = paused ? "Resume" : "Pause"; };
   document.addEventListener("keydown", e => {
-    if (e.key === "1") buyMiner(state); else if (e.key === "2") buySoldier(state, "knife");
-    else if (e.key === "3") buySoldier(state, "bow");
-    else if (e.key === "4") buyUpgrade(state, "miner");
-    else if (e.key === "5") buyUpgrade(state, "soldier"); refreshButtons();
+    if (e.key === "1") buyMiner(state);
+    else if (e.key === "9") buyUpgrade(state, "miner");
+    else if (e.key === "0") buyUpgrade(state, "soldier");
+    else { const wb = WEAPON_BUTTONS[Number(e.key) - 2]; if (wb) weaponAction(wb[1]); }
+    refreshButtons();
   });
   function castle(x, color, hp, label) {
     ctx.fillStyle = color; ctx.fillRect(x - 32, 190, 64, 170);
@@ -254,11 +307,11 @@ if (typeof document !== "undefined") {
     for (const u of state.units) {
       const y = 315 + u.lane * 18;
       const lvl = u.level || 0, radius = 11 + lvl;
-      ctx.fillStyle = u.side === "player" ? (u.type === "bow" ? "#2e7d32" : "#1565c0") : "#b71c1c";
+      ctx.fillStyle = u.side === "player" ? "#1565c0" : "#b71c1c";
       ctx.beginPath(); ctx.arc(u.x, y, radius, 0, 7); ctx.fill();
       if (lvl > 0) { ctx.strokeStyle = "#f6c945"; ctx.lineWidth = 2; ctx.stroke(); }
       ctx.fillStyle = "#fff"; ctx.font = "bold 11px sans-serif";
-      ctx.fillText(u.side === "enemy" ? "E" : (u.type === "bow" ? "B" : "K"), u.x, y + 4);
+      ctx.fillText(u.side === "enemy" ? "E" : CONFIG.soldiers[u.type].letter, u.x, y + 4);
       if (lvl > 0) {
         ctx.fillStyle = "#7a5200"; ctx.font = "bold 10px sans-serif";
         ctx.fillText(`Lv${lvl}`, u.x, y + radius + 11);
@@ -285,5 +338,6 @@ if (typeof document !== "undefined") {
   requestAnimationFrame(frame);
   window.__war = { getState: () => state, buyMiner: () => buyMiner(state),
     buySoldier: t => buySoldier(state, t), buyUpgrade: t => buyUpgrade(state, t),
+    unlockWeapon: t => unlockWeapon(state, t), isUnlocked: t => isUnlocked(state, t),
     tick: dt => tick(state, dt) };
 }
