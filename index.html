@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>War — miners, gold, soldiers, castles</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 16px; background: #f4f1e8; color: #222; }
+  h1 { margin: 0 0 4px; } p { margin: 4px 0 10px; }
+  #hud { display: flex; gap: 16px; flex-wrap: wrap; font-weight: 600; margin-bottom: 10px; }
+  #controls { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  button { font-size: 16px; padding: 10px 14px; border-radius: 8px; border: 1px solid #888; cursor: pointer; background: #fff; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  canvas { width: 100%; max-width: 1000px; height: auto; border: 2px solid #555; border-radius: 8px; background: #87b7d9; }
+  #message { font-weight: 600; }
+</style>
+</head>
+<body>
+<h1>⚔️ War</h1>
+<p>Miners dig gold. Gold buys soldiers. Soldiers fight the enemy forces and knock down the enemy castle — before yours falls. Keys 1 / 2 / 3 buy too.</p>
+<div id="hud">
+  <span>🪙 Gold: <span id="gold">0</span></span>
+  <span>⛏ Miners: <span id="miners">1</span> (+<span id="income">2</span> gold/s)</span>
+  <span>🏰 Your castle: <span id="playerHp">500</span> HP</span>
+  <span>🏯 Enemy castle: <span id="enemyHp">500</span> HP</span>
+</div>
+<div id="controls">
+  <button id="buyMiner"></button>
+  <button id="buyKnife"></button>
+  <button id="buyBow"></button>
+  <button id="pause">Pause</button>
+  <button id="restart">Restart</button>
+</div>
+<p id="message"></p>
+<canvas id="game" width="1000" height="420"></canvas>
+<p>K = knife soldier (melee, tough) · B = bow soldier (shoots from far) · E = enemy. Enemy forces grow stronger over time, so keep your miners digging!</p>
+<script src="game.js"></script>
+</body>
+</html>
