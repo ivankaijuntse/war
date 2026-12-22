@@ -5,9 +5,15 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: node --test
+      - name: Unit tests
+        run: node --test tests/game.test.js
+      # Deterministic seeded headless battles asserting invariants only
+      # (no balance/win-rate thresholds); see tests/simulation.test.js.
+      - name: Invariant simulation (seeded, no thresholds)
+        run: node --test tests/simulation.test.js
