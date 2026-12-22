@@ -110,3 +110,16 @@ Soldier costs for reference: knife 30, bow 50, axe 60, pistol 45,
 machine gun 110, rifle 120, assault rifle 160 gold (plus one-time unlocks).
 The canvas shows elapsed time and current enemy strength; your units are
 blue, enemy units are red/orange/purple with HP bars.
+
+## Invariant simulation checks
+
+`tests/simulation.test.js` runs deterministic, seeded, headless
+battles/economy scenarios (idle, turtle, greedy economy, bow line, weapon
+progression, upgrade-heavy, a 24-seed policy sweep, and late-game states
+with full unlocks/upgrades) in CI on every push and PR. They assert
+invariants only — no crash, no NaN/Infinity in gold/health/state,
+gold/resources never negative, battles terminate within bounded steps
+(win or lose), and upgrades/unlocks apply without corrupting state.
+There are explicitly no balance or win-rate thresholds, so tuning never
+creates snapshot/threshold upkeep. Run them with
+`node --test tests/simulation.test.js` (a few seconds).
