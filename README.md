@@ -68,6 +68,8 @@ upgraded people are drawn bigger with a gold ring and a level badge.
   pistol, machine gun, rifle, assault rifle). `9` / `0` — upgrade
   miners / soldiers. Every action also has an on-screen button.
 - **Pause** and **Restart** are on screen.
+- The **GitHub** link in the top-right corner opens the source repository
+  in a new tab.
 - Progress auto-saves in `localStorage`, including unlocks and upgrade
   levels.
 
