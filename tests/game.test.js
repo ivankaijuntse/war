@@ -234,6 +234,16 @@ test("hotkeys are distinct: 1 miner, 2-8 weapons, 9/0 upgrades (#212)", () => {
   assert.ok(index.includes("9 / 0 upgrade"), "help text states upgrade keys");
 });
 
+test("GitHub repo link sits in the header and opens a new tab (#362)", () => {
+  const fs = require("node:fs"), path = require("node:path");
+  const index = fs.readFileSync(path.join(__dirname, "..", "index.html"), "utf8");
+  const header = index.match(/<header>[\s\S]*?<\/header>/)[0];
+  assert.ok(header.includes('href="https://github.com/ivankaijuntse/war"'), "links to the war repo");
+  assert.ok(header.includes('target="_blank"'), "opens in a new tab");
+  assert.ok(header.includes('rel="noopener noreferrer"'), "new tab is opener-isolated");
+  assert.ok(index.includes("justify-content: space-between"), "link is pushed to the top-right");
+});
+
 test("enemy scaling curve: forgiving opening, linear mid, quadratic anti-stalemate (#198)", () => {
   assert.equal(g.enemyScale(0), 0.8);
   assert.ok(Math.abs(g.enemyScale(60) - 1.15) < 1e-9);

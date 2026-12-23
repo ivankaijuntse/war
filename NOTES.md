@@ -12,7 +12,9 @@ start cold from this repo, so what you learned belongs here.
 
 ## Code map
 
-- `index.html` — page, HUD, and controls.
+- `index.html` — page, HUD, and controls; the header's top-right
+  "GitHub ↗" link opens https://github.com/ivankaijuntse/war in a new tab
+  (board #362).
 - `game.js` — game logic (pure helpers exported for Node tests) plus the
   canvas UI, guarded so Node can require the file without a DOM.
 - `tests/game.test.js` — economy, combat, win/lose, scaling, and save
